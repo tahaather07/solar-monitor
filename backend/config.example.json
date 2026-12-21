@@ -1,0 +1,22 @@
+{
+  "logger_ip": "",
+  "expected_pn": "",
+  "local_ip": null,
+  "callback_port": 8899,
+  "bind_host": "0.0.0.0",
+  "http_port": 8080,
+  "poll_interval": 2.0,
+  "battery_kwh": 10.0,
+  "array_kwp": 5.0,
+  "inverter_label": "Hybrid Inverter (Protocol 3)",
+  "auth_username": "admin",
+  "password_hash": "",
+  "session_secret": "",
+  "lan_bypass_auth": false,
+  "cors_origins": [],
+  "trusted_proxies": ["127.0.0.1", "::1"],
+  "ntfy_topic": "",
+  "forecast_city": "London",
+  "forecast_lat": 51.5072,
+  "forecast_lon": -0.1276
+}
