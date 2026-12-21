@@ -16,6 +16,7 @@ from auth import AuthManager, hash_password, is_trusted_proxy, verify_password  
 from collector import EybondCollector  # noqa: E402
 from server import AppContext, Broadcaster, SnapshotCache, load_release_info, make_handler  # noqa: E402
 from features import EventMonitor, SolarForecast  # noqa: E402
+from home_hub import HomeHubManager  # noqa: E402
 from storage import SolarStorage  # noqa: E402
 
 
@@ -339,6 +340,55 @@ class BackendSmokeTests(unittest.TestCase):
                     srv3.server_close()
             finally:
                 store.close()
+
+    def test_home_hub_local_crud_without_optional_deps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = HomeHubManager(tmp)
+            try:
+                ov = hub.get_overview()
+                self.assertTrue(ov["ok"])
+                self.assertFalse(ov["linked"])
+                self.assertEqual(ov["hubs"], [])
+
+                # Seed a synthetic hub and test local remote + button CRUD
+                with hub._db_lock:
+                    hub._conn.execute(
+                        "INSERT INTO ir_hubs (id, name, ip, local_key, version, control_type, online, last_seen_ts) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        ("hub1", "Lounge", "192.168.18.100", "0123456789abcdef", 3.3, 1, 1, 1000),
+                    )
+                    hub._conn.execute(
+                        "INSERT INTO cloud_remotes (id, name, room, category, online, hidden) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        ("rem1", "Air", "Lounge", "infrared_ac", 1, 0),
+                    )
+                    hub._conn.commit()
+
+                meta = hub.update_cloud_remote_meta("rem1", custom_name="Main Lounge AC", room="Lounge", hidden=False)
+                self.assertTrue(meta["ok"])
+
+                created = hub.create_local_remote(name="Lounge TV", hub_id="hub1", room="Lounge", category="tv")
+                self.assertTrue(created["ok"])
+                btn = hub.add_local_button(
+                    remote_id=created["id"],
+                    label="Power",
+                    base64_code="AAAAAQIDBAUGBwg=",
+                    icon="power",
+                )
+                self.assertTrue(btn["ok"])
+
+                ov2 = hub.get_overview()
+                self.assertEqual(len(ov2["hubs"]), 1)
+                self.assertTrue(ov2["hubs"][0]["has_local_key"])
+                self.assertNotIn("local_key", ov2["hubs"][0])  # Never expose raw local_key to API
+                self.assertEqual(ov2["cloud_remotes"][0]["display_name"], "Main Lounge AC")
+                self.assertEqual(len(ov2["local_remotes"][0]["buttons"]), 1)
+
+                hub.delete_local_button(btn["id"])
+                hub.delete_local_remote(created["id"])
+                self.assertEqual(hub.get_overview()["local_remotes"], [])
+            finally:
+                hub.close()
 
 
 if __name__ == "__main__":

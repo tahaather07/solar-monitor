@@ -3,7 +3,16 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Toaster, toast } from 'sonner';
 import { AlertTriangle, WifiOff } from 'lucide-react';
 import { DEFAULT_API_URL, DEFAULT_ARRAY_KWP, DEFAULT_BATTERY_KWH, isLocalOrigin, STORAGE_KEYS } from './config';
-import type { EnergyMood, ForecastResponse, LiveSnapshot, PageId, Sample, UserPrefs } from './types';
+import type {
+  EnergyMood,
+  ForecastResponse,
+  HomeTabId,
+  LiveSnapshot,
+  PageId,
+  Sample,
+  UserPrefs,
+  WorkspaceId,
+} from './types';
 import { fmtDur, fmtIsoDate } from './utils';
 import { AuthLockScreen } from './components/AuthLockScreen';
 import { NavShell, type StatusInfo } from './components/NavShell';
@@ -14,6 +23,7 @@ const PlannerPage = lazy(() => import('./pages/PlannerPage').then((m) => ({ defa
 const HistoryPage = lazy(() => import('./pages/HistoryPage').then((m) => ({ default: m.HistoryPage })));
 const InverterPage = lazy(() => import('./pages/InverterPage').then((m) => ({ default: m.InverterPage })));
 const SystemPage = lazy(() => import('./pages/SystemPage').then((m) => ({ default: m.SystemPage })));
+const HomePage = lazy(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 const KioskOverlay = lazy(() => import('./components/KioskOverlay').then((m) => ({ default: m.KioskOverlay })));
 
@@ -170,6 +180,7 @@ function loadPrefs(): UserPrefs {
 }
 
 const PAGE_ORDER: PageId[] = ['overview', 'planner', 'history', 'inverter', 'system'];
+const HOME_TAB_ORDER: HomeTabId[] = ['remotes', 'learn', 'hubs'];
 
 const PAGE_SWIPE_VARIANTS = {
   enter: (dir: number) => ({
@@ -219,7 +230,9 @@ export default function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     localStorage.getItem(STORAGE_KEYS.theme) === 'light' ? 'light' : 'dark'
   );
+  const [workspace, setWorkspace] = useState<WorkspaceId>('solar');
   const [page, setPage] = useState<PageId>('overview');
+  const [homeTab, setHomeTab] = useState<HomeTabId>('remotes');
   const [pageDir, setPageDir] = useState(0);
 
   // Touch horizontal swipe state for native iOS pill-connected swiping
@@ -234,12 +247,28 @@ export default function App() {
   }>({ active: false, lockedAxis: 'none', startX: 0, startY: 0, startT: 0, lastDx: 0 });
 
   const handleSelectPage = useCallback((next: PageId) => {
+    setWorkspace('solar');
     setPage((prev) => {
       if (prev === next) return prev;
       const d = PAGE_ORDER.indexOf(next) - PAGE_ORDER.indexOf(prev);
       setPageDir(d >= 0 ? 1 : -1);
       return next;
     });
+  }, []);
+
+  const handleSelectHomeTab = useCallback((next: HomeTabId) => {
+    setWorkspace('home');
+    setHomeTab((prev) => {
+      if (prev === next) return prev;
+      const d = HOME_TAB_ORDER.indexOf(next) - HOME_TAB_ORDER.indexOf(prev);
+      setPageDir(d >= 0 ? 1 : -1);
+      return next;
+    });
+  }, []);
+
+  const handleSelectWorkspace = useCallback((next: WorkspaceId) => {
+    setPageDir(0);
+    setWorkspace(next);
   }, []);
 
   const cancelPageSwipe = useCallback(() => {
@@ -295,8 +324,10 @@ export default function App() {
       if (s.lockedAxis !== 'x') return;
 
       s.lastDx = dx;
-      const idx = PAGE_ORDER.indexOf(page);
-      const atEdge = (dx > 0 && idx === 0) || (dx < 0 && idx === PAGE_ORDER.length - 1);
+      const idx =
+        workspace === 'solar' ? PAGE_ORDER.indexOf(page) : HOME_TAB_ORDER.indexOf(homeTab);
+      const maxIdx = workspace === 'solar' ? PAGE_ORDER.length - 1 : HOME_TAB_ORDER.length - 1;
+      const atEdge = (dx > 0 && idx === 0) || (dx < 0 && idx === maxIdx);
       const damp = atEdge ? 0.14 : 0.34;
       const offset = Math.max(-52, Math.min(52, dx * damp));
       if (swipeStageRef.current) {
@@ -304,7 +335,7 @@ export default function App() {
         swipeStageRef.current.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
       }
     },
-    [cancelPageSwipe, page]
+    [cancelPageSwipe, homeTab, page, workspace]
   );
 
   const handleStageTouchEnd = useCallback(() => {
@@ -329,17 +360,30 @@ export default function App() {
     const triggered = Math.abs(lastDx) >= 56 || (velocity > 0.38 && Math.abs(lastDx) >= 28);
     if (!triggered) return;
 
-    const idx = PAGE_ORDER.indexOf(page);
-    const nextIdx = lastDx < 0 ? idx + 1 : idx - 1;
-    if (nextIdx >= 0 && nextIdx < PAGE_ORDER.length) {
-      try {
-        navigator.vibrate?.(8);
-      } catch {
-        // haptics optional
+    if (workspace === 'solar') {
+      const idx = PAGE_ORDER.indexOf(page);
+      const nextIdx = lastDx < 0 ? idx + 1 : idx - 1;
+      if (nextIdx >= 0 && nextIdx < PAGE_ORDER.length) {
+        try {
+          navigator.vibrate?.(8);
+        } catch {
+          // haptics optional
+        }
+        handleSelectPage(PAGE_ORDER[nextIdx]);
       }
-      handleSelectPage(PAGE_ORDER[nextIdx]);
+    } else {
+      const idx = HOME_TAB_ORDER.indexOf(homeTab);
+      const nextIdx = lastDx < 0 ? idx + 1 : idx - 1;
+      if (nextIdx >= 0 && nextIdx < HOME_TAB_ORDER.length) {
+        try {
+          navigator.vibrate?.(8);
+        } catch {
+          // haptics optional
+        }
+        handleSelectHomeTab(HOME_TAB_ORDER[nextIdx]);
+      }
     }
-  }, [handleSelectPage, page]);
+  }, [handleSelectHomeTab, handleSelectPage, homeTab, page, workspace]);
 
   const [cmdOpen, setCmdOpen] = useState(false);
   const [kioskOpen, setKioskOpen] = useState(false);
@@ -665,6 +709,31 @@ export default function App() {
         }
       }
       return await reqPromise;
+    },
+    [apiBase, apiToken]
+  );
+
+  const apiPost = useCallback(
+    async <T,>(path: string, body?: Record<string, unknown>): Promise<T> => {
+      const base = apiBase.replace(/\/+$/, '');
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (apiToken) headers.Authorization = `Bearer ${apiToken}`;
+      const r = await fetch(`${base}${path}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body ?? {}),
+      });
+      if (r.status === 401) {
+        setAuthEnabled(true);
+        setLocked(true);
+        setLockError('Session expired — please sign in again.');
+        throw new Error('401 Unauthorized');
+      }
+      const data = (await r.json().catch(() => ({}))) as T & { error?: string };
+      if (!r.ok && !(data && typeof data === 'object' && 'ok' in data)) {
+        throw new Error(data?.error || `HTTP ${r.status}`);
+      }
+      return data;
     },
     [apiBase, apiToken]
   );
@@ -1242,8 +1311,12 @@ export default function App() {
       <div className="relative z-10 min-h-screen">
         <div className="max-w-[1260px] mx-auto px-4 md:px-6 pb-28 md:pb-12">
           <NavShell
+            workspace={workspace}
+            onSelectWorkspace={handleSelectWorkspace}
             page={page}
             onSelect={handleSelectPage}
+            homeTab={homeTab}
+            onSelectHomeTab={handleSelectHomeTab}
             theme={theme}
             onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             status={statusInfo}
@@ -1349,7 +1422,7 @@ export default function App() {
           >
             <AnimatePresence mode="popLayout" initial={false} custom={pageDir}>
               <motion.div
-                key={page}
+                key={workspace === 'solar' ? `solar:${page}` : `home:${homeTab}`}
                 custom={pageDir}
                 variants={PAGE_SWIPE_VARIANTS}
                 initial="enter"
@@ -1361,7 +1434,17 @@ export default function App() {
                 }}
                 className="w-full will-change-transform"
               >
-                {page === 'overview' && (
+                {workspace === 'home' ? (
+                  <Suspense fallback={<RouteFallback />}>
+                    <HomePage
+                      tab={homeTab}
+                      onSelectTab={handleSelectHomeTab}
+                      snap={snap}
+                      apiFetch={apiFetch}
+                      apiPost={apiPost}
+                    />
+                  </Suspense>
+                ) : page === 'overview' ? (
                   <OverviewPage
                     snap={snap}
                     liveSeries={liveSeries}
@@ -1370,8 +1453,7 @@ export default function App() {
                     stale={stale}
                     apiFetch={apiFetch}
                   />
-                )}
-                {page !== 'overview' && (
+                ) : (
                   <Suspense fallback={<RouteFallback />}>
                     {page === 'planner' && (
                       <PlannerPage
@@ -1424,6 +1506,8 @@ export default function App() {
           <CommandPalette
             open={cmdOpen}
             onOpenChange={setCmdOpen}
+            workspace={workspace}
+            onSelectWorkspace={handleSelectWorkspace}
             page={page}
             onSelectPage={handleSelectPage}
             theme={theme}

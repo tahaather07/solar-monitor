@@ -435,4 +435,75 @@ export interface MpptDiagnosticsResponse {
 
 export type EnergyMood = 'solar' | 'battery' | 'grid' | 'outage' | 'night';
 
+export type WorkspaceId = 'solar' | 'home';
+
 export type PageId = 'overview' | 'planner' | 'history' | 'inverter' | 'system';
+
+export type HomeTabId = 'remotes' | 'learn' | 'hubs';
+
+export interface HomeIrHub {
+  id: string;
+  name: string;
+  product_id: string;
+  ip: string;
+  has_local_key: boolean;
+  version: number;
+  control_type: number;
+  online: boolean;
+  last_seen_ts: number;
+}
+
+export interface HomeCloudRemoteState {
+  power?: boolean;
+  temp?: number;
+  mode?: number;
+  fan?: number;
+}
+
+export interface HomeCloudRemote {
+  id: string;
+  name: string;
+  display_name: string;
+  custom_name: string;
+  room: string;
+  category: string;
+  product_name: string;
+  online: boolean;
+  hidden: boolean;
+  functions: string[];
+  state: HomeCloudRemoteState;
+  updated_ts: number;
+}
+
+export interface HomeLocalButton {
+  id: string;
+  remote_id: string;
+  label: string;
+  icon: string;
+  group_name: string;
+  sort_order: number;
+}
+
+export interface HomeLocalRemote {
+  id: string;
+  name: string;
+  room: string;
+  category: string;
+  hub_id: string;
+  icon: string;
+  buttons: HomeLocalButton[];
+  created_ts: number;
+}
+
+export interface HomeOverviewResponse {
+  ok: boolean;
+  linked: boolean;
+  drivers: {
+    tuya_sharing: boolean;
+    tinytuya: boolean;
+  };
+  hubs: HomeIrHub[];
+  cloud_remotes: HomeCloudRemote[];
+  local_remotes: HomeLocalRemote[];
+  hidden_count: number;
+}

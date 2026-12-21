@@ -5,6 +5,7 @@ import {
   BarChart3,
   Cpu,
   Download,
+  Home,
   Maximize2,
   Monitor,
   Moon,
@@ -14,11 +15,13 @@ import {
   Sunrise,
   Zap,
 } from 'lucide-react';
-import type { PageId } from '../types';
+import type { PageId, WorkspaceId } from '../types';
 
 export interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  workspace: WorkspaceId;
+  onSelectWorkspace: (w: WorkspaceId) => void;
   page: PageId;
   onSelectPage: (p: PageId) => void;
   theme: 'dark' | 'light';
@@ -88,6 +91,8 @@ const NAV_COMMANDS: {
 export function CommandPalette({
   open,
   onOpenChange,
+  workspace,
+  onSelectWorkspace,
   page,
   onSelectPage,
   theme,
@@ -167,9 +172,40 @@ export function CommandPalette({
                 </Command.Empty>
 
                 <Command.Group heading="Navigate">
+                  <Command.Item
+                    value="Home Remotes AC TV Soundbar IR Blaster Universal Remote Smart Life"
+                    onSelect={() => runAndClose(() => onSelectWorkspace('home'))}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className="w-8 h-8 rounded-xl grid place-items-center shrink-0 border border-[var(--sep)]"
+                        style={{
+                          background: workspace === 'home' ? 'var(--glass-active)' : 'var(--glass-strong)',
+                          color: 'var(--battery)',
+                        }}
+                      >
+                        <Home className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[13px] text-[var(--txt-1)] truncate">
+                          Home Remotes
+                        </div>
+                        <div className="text-[11px] text-[var(--txt-3)] truncate">
+                          AC thermostat, soundbar, local IR learn studio &amp; hubs
+                        </div>
+                      </div>
+                    </div>
+                    {workspace === 'home' && (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold mono bg-[var(--glass-strong)] border border-[var(--sep)] text-[var(--txt-1)]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[var(--battery)]" />
+                        Active
+                      </span>
+                    )}
+                  </Command.Item>
+
                   {NAV_COMMANDS.map((item) => {
                     const Icon = item.icon;
-                    const active = page === item.id;
+                    const active = workspace === 'solar' && page === item.id;
                     return (
                       <Command.Item
                         key={item.id}

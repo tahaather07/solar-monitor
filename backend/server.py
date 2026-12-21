@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, urlparse
 from auth import AuthManager, is_trusted_proxy
 from collector import EybondCollector
 from features import EventMonitor, SolarForecast
+from home_hub import HomeHubManager
 from storage import SolarStorage
 
 logging.basicConfig(
@@ -302,6 +303,7 @@ class AppContext:
         *,
         cors_origins: list[str] | None = None,
         trusted_proxies: list[str] | None = None,
+        home_hub: HomeHubManager | None = None,
     ) -> None:
         self.collector = collector
         self.storage = storage
@@ -316,6 +318,7 @@ class AppContext:
             for p in (trusted_proxies if trusted_proxies is not None else ["127.0.0.1", "::1"])
             if p and p.strip()
         ]
+        self.home_hub = home_hub
 
 
 def make_handler(ctx: AppContext):
@@ -410,24 +413,7 @@ def make_handler(ctx: AppContext):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def do_POST(self) -> None:
-            parsed = urlparse(self.path)
-            if parsed.path != "/api/login":
-                self._send_json({"error": "not_found"}, status=HTTPStatus.NOT_FOUND)
-                return
-            if not ctx.auth.enabled:
-                self._send_json({"ok": True, "auth_required": False, "token": ""})
-                return
-
-            cip = self._client_ip()
-            locked = ctx.auth.is_locked_out(cip)
-            if locked > 0:
-                self._send_json(
-                    {"error": "rate_limited", "retry_after_s": locked},
-                    status=HTTPStatus.TOO_MANY_REQUESTS,
-                )
-                return
-
+        def _read_json_body(self, max_bytes: int = 32768) -> tuple[dict[str, Any] | None, tuple[str, int] | None]:
             raw_len = self.headers.get("Content-Length")
             if raw_len is None or raw_len.strip() == "":
                 length = 0
@@ -435,42 +421,170 @@ def make_handler(ctx: AppContext):
                 try:
                     length = int(raw_len.strip())
                 except ValueError:
-                    self._send_json({"error": "invalid_content_length"}, status=HTTPStatus.BAD_REQUEST)
-                    return
+                    return None, ("invalid_content_length", HTTPStatus.BAD_REQUEST)
             if length < 0:
-                self._send_json({"error": "invalid_content_length"}, status=HTTPStatus.BAD_REQUEST)
-                return
-            if length > 4096:
-                self._send_json({"error": "payload_too_large"}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
-                return
-
+                return None, ("invalid_content_length", HTTPStatus.BAD_REQUEST)
+            if length > max_bytes:
+                return None, ("payload_too_large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
-                body = json.loads(raw.decode("utf-8"))
+                parsed = json.loads(raw.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    return None, ("invalid_json", HTTPStatus.BAD_REQUEST)
+                return parsed, None
             except Exception:
-                self._send_json({"error": "invalid_json"}, status=HTTPStatus.BAD_REQUEST)
-                return
-            if not isinstance(body, dict):
-                self._send_json({"error": "invalid_json"}, status=HTTPStatus.BAD_REQUEST)
+                return None, ("invalid_json", HTTPStatus.BAD_REQUEST)
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            if path == "/api/login":
+                if not ctx.auth.enabled:
+                    self._send_json({"ok": True, "auth_required": False, "token": ""})
+                    return
+
+                cip = self._client_ip()
+                locked = ctx.auth.is_locked_out(cip)
+                if locked > 0:
+                    self._send_json(
+                        {"error": "rate_limited", "retry_after_s": locked},
+                        status=HTTPStatus.TOO_MANY_REQUESTS,
+                    )
+                    return
+
+                body, body_err = self._read_json_body(max_bytes=4096)
+                if body_err is not None or body is None:
+                    err_code, err_status = body_err or ("invalid_json", HTTPStatus.BAD_REQUEST)
+                    self._send_json({"error": err_code}, status=err_status)
+                    return
+
+                username = str(body.get("username") or "")
+                password = str(body.get("password") or "")
+                ok = ctx.auth.verify_credentials(username, password)
+
+                if not ok:
+                    rem = ctx.auth.record_failure(cip)
+                    log.warning("Failed login attempt from %s (%d tries left)", cip, rem)
+                    self._send_json(
+                        {"error": "Invalid username or password", "remaining_attempts": rem},
+                        status=HTTPStatus.UNAUTHORIZED,
+                    )
+                    return
+
+                ctx.auth.clear_failures(cip)
+                issued = ctx.auth.issue_session_token()
+                log.info("Successful login from %s", cip)
+                self._send_json({"ok": True, **issued})
                 return
 
-            username = str(body.get("username") or "")
-            password = str(body.get("password") or "")
-            ok = ctx.auth.verify_credentials(username, password)
+            if path.startswith("/api/home/"):
+                if not self._check_auth(qs):
+                    self._send_json({"error": "unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
+                    return
+                if ctx.home_hub is None:
+                    self._send_json({"ok": False, "error": "home_hub_disabled"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                    return
+                body, body_err = self._read_json_body(max_bytes=65536)
+                if body_err is not None or body is None:
+                    err_code, err_status = body_err or ("invalid_json", HTTPStatus.BAD_REQUEST)
+                    self._send_json({"ok": False, "error": err_code}, status=err_status)
+                    return
 
-            if not ok:
-                rem = ctx.auth.record_failure(cip)
-                log.warning("Failed login attempt from %s (%d tries left)", cip, rem)
-                self._send_json(
-                    {"error": "Invalid username or password", "remaining_attempts": rem},
-                    status=HTTPStatus.UNAUTHORIZED,
-                )
+                snap_sample = (ctx.collector.get_snapshot() or {}).get("sample") or {}
+                load_now = snap_sample.get("load_w")
+
+                if path == "/api/home/tuya/qr-start":
+                    res = ctx.home_hub.tuya_qr_start(str(body.get("user_code") or ""))
+                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+                    return
+                if path == "/api/home/tuya/qr-complete":
+                    res = ctx.home_hub.tuya_qr_complete(
+                        str(body.get("qr_token") or ""),
+                        str(body.get("user_code") or ""),
+                    )
+                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+                    return
+                if path == "/api/home/tuya/sync":
+                    res = ctx.home_hub.tuya_sync()
+                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
+                    return
+                if path == "/api/home/cloud-remote/command":
+                    res = ctx.home_hub.send_cloud_command(
+                        str(body.get("remote_id") or ""),
+                        body.get("commands") if isinstance(body.get("commands"), list) else [],
+                        body.get("state_patch") if isinstance(body.get("state_patch"), dict) else None,
+                    )
+                    res["load_before_w"] = load_now
+                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
+                    return
+                if path == "/api/home/cloud-remote/meta":
+                    res = ctx.home_hub.update_cloud_remote_meta(
+                        str(body.get("remote_id") or ""),
+                        custom_name=body.get("custom_name") if "custom_name" in body else None,
+                        room=body.get("room") if "room" in body else None,
+                        hidden=bool(body["hidden"]) if "hidden" in body else None,
+                    )
+                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+                    return
+                if path == "/api/home/hub/test":
+                    ver_raw = body.get("version")
+                    ver = float(ver_raw) if ver_raw is not None else None
+                    res = ctx.home_hub.update_and_test_hub(
+                        str(body.get("hub_id") or ""),
+                        str(body.get("ip") or ""),
+                        version=ver,
+                    )
+                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
+                    return
+                if path == "/api/home/learn":
+                    timeout_s = int(body.get("timeout_s") or 15)
+                    res = ctx.home_hub.learn_local_ir(str(body.get("hub_id") or ""), timeout_s=timeout_s)
+                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+                    return
+                if path == "/api/home/local-remote/create":
+                    res = ctx.home_hub.create_local_remote(
+                        name=str(body.get("name") or ""),
+                        hub_id=str(body.get("hub_id") or ""),
+                        room=str(body.get("room") or "Lounge"),
+                        category=str(body.get("category") or "tv"),
+                        icon=str(body.get("icon") or "remote"),
+                    )
+                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+                    return
+                if path == "/api/home/local-remote/delete":
+                    res = ctx.home_hub.delete_local_remote(str(body.get("remote_id") or ""))
+                    self._send_json(res)
+                    return
+                if path == "/api/home/local-remote/button/add":
+                    res = ctx.home_hub.add_local_button(
+                        remote_id=str(body.get("remote_id") or ""),
+                        label=str(body.get("label") or ""),
+                        base64_code=str(body.get("base64_code") or ""),
+                        icon=str(body.get("icon") or ""),
+                        group_name=str(body.get("group_name") or "main"),
+                    )
+                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST)
+                    return
+                if path == "/api/home/local-remote/button/delete":
+                    res = ctx.home_hub.delete_local_button(str(body.get("button_id") or ""))
+                    self._send_json(res)
+                    return
+                if path == "/api/home/local-remote/send":
+                    res = ctx.home_hub.send_local_ir(
+                        button_id=str(body.get("button_id") or "") or None,
+                        hub_id=str(body.get("hub_id") or "") or None,
+                        base64_code=str(body.get("base64_code") or "") or None,
+                    )
+                    res["load_before_w"] = load_now
+                    self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_GATEWAY)
+                    return
+
+                self._send_json({"error": "not_found"}, status=HTTPStatus.NOT_FOUND)
                 return
 
-            ctx.auth.clear_failures(cip)
-            issued = ctx.auth.issue_session_token()
-            log.info("Successful login from %s", cip)
-            self._send_json({"ok": True, **issued})
+            self._send_json({"error": "not_found"}, status=HTTPStatus.NOT_FOUND)
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
@@ -621,6 +735,13 @@ def make_handler(ctx: AppContext):
                 if path == "/api/stream":
                     compact = qs.get("mode", [""])[0].lower() == "compact"
                     self._handle_sse(compact=compact)
+                    return
+
+                if path == "/api/home/overview":
+                    if ctx.home_hub is None:
+                        self._send_json({"ok": False, "error": "home_hub_disabled"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                        return
+                    self._send_json(ctx.home_hub.get_overview())
                     return
 
                 self._send_json({"error": "not_found"}, status=HTTPStatus.NOT_FOUND)
@@ -871,6 +992,7 @@ def main() -> None:
     trusted_proxies = cfg.get("trusted_proxies")
     if not isinstance(trusted_proxies, list):
         trusted_proxies = ["127.0.0.1", "::1"]
+    home_hub = HomeHubManager(Path(args.db).resolve().parent)
     ctx = AppContext(
         collector,
         storage,
@@ -881,6 +1003,7 @@ def main() -> None:
         cache,
         cors_origins=[str(x) for x in cors_origins],
         trusted_proxies=[str(x) for x in trusted_proxies],
+        home_hub=home_hub,
     )
 
     collector.start()
@@ -949,6 +1072,7 @@ def main() -> None:
         maint_stop.set()
         collector.stop()
         storage.close()
+        home_hub.close()
         log.info("Stopped cleanly; logger released back to ess.eybond.com.")
 
 
