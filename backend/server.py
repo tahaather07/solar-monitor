@@ -210,7 +210,7 @@ class SnapshotCache:
 
     def invalidate_meta(self) -> None:
         with self._lock:
-            self._meta_at = 0.0
+            self._meta_at = -1e9
 
     def get_meta(self, *, force: bool = False) -> tuple[dict[str, Any], bool]:
         now = time.monotonic()
